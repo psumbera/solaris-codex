@@ -1,0 +1,53 @@
+Keep feedback log buffering compatible with the pinned Rust 1.95 toolchain.
+
+VecDeque::retain_back is newer than that toolchain. Drain only the excess
+oldest bytes before appending, preserving the bounded trailing-log behavior
+without raising the compiler requirement. Cover partial buffers, repeated
+wraparound, empty writes, oversized writes, and zero capacity.
+
+diff --git a/codex-rs/feedback/src/lib.rs b/codex-rs/feedback/src/lib.rs
+--- a/codex-rs/feedback/src/lib.rs
++++ b/codex-rs/feedback/src/lib.rs
+@@ -375,7 +375,8 @@
+             return;
+         }
+ 
+-        self.buf.retain_back(self.max - data.len());
++        let to_drop = self.buf.len().saturating_sub(self.max - data.len());
++        drop(self.buf.drain(..to_drop));
+         self.buf.extend(data.iter().copied());
+     }
+ 
+diff --git a/codex-rs/feedback/src/lib_tests.rs b/codex-rs/feedback/src/lib_tests.rs
+--- a/codex-rs/feedback/src/lib_tests.rs
++++ b/codex-rs/feedback/src/lib_tests.rs
+@@ -39,6 +39,29 @@
+     pretty_assertions::assert_eq!(std::str::from_utf8(&snap.bytes).unwrap(), "cdefghij");
+ }
+ 
++#[test]
++fn ring_buffer_preserves_tail_for_partial_wrapped_and_zero_capacity() {
++    for capacity in 0..=16 {
++        let mut ring = RingBuffer::new(capacity);
++        let mut written = Vec::new();
++        for chunk in [
++            b"".as_slice(),
++            b"a",
++            b"bc",
++            b"def",
++            b"ghijklmnopq",
++            b"rst",
++            b"uvwxyz",
++            b"",
++        ] {
++            written.extend_from_slice(chunk);
++            ring.push_bytes(chunk);
++            let start = written.len().saturating_sub(capacity);
++            assert_eq!(ring.snapshot_bytes(), written[start..]);
++        }
++    }
++}
++
+ #[test]
+ fn logger_layer_filters_noisy_trace_payloads() {
+     let fb = CodexFeedback::new();

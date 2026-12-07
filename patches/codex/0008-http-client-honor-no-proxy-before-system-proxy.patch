@@ -15,7 +15,7 @@ https://github.com/openai/codex/issues/4242
 diff --git a/codex-rs/features/src/lib.rs b/codex-rs/features/src/lib.rs
 --- a/codex-rs/features/src/lib.rs
 +++ b/codex-rs/features/src/lib.rs
-@@ -1695,12 +1695,16 @@
+@@ -1777,12 +1777,16 @@
      FeatureSpec {
          id: Feature::RespectSystemProxy,
          key: "respect_system_proxy",

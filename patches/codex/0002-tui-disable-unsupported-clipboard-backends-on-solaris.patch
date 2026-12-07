@@ -13,7 +13,7 @@ Why it is needed:
 diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
 --- a/codex-rs/tui/Cargo.toml
 +++ b/codex-rs/tui/Cargo.toml
-@@ -175,9 +175,9 @@
+@@ -182,9 +182,9 @@
  ] }
  winsplit = "0.1"
  
@@ -30,26 +30,26 @@ diff --git a/codex-rs/tui/src/clipboard_copy.rs b/codex-rs/tui/src/clipboard_cop
 --- a/codex-rs/tui/src/clipboard_copy.rs
 +++ b/codex-rs/tui/src/clipboard_copy.rs
 @@ -110,7 +110,7 @@
+         forwarded_x11: capabilities.forwarded_x11,
          wsl_session: is_wsl_session(),
-         tmux_session: is_tmux_session(),
      };
 -    #[cfg(not(target_os = "android"))]
 +    #[cfg(not(any(target_os = "android", target_os = "solaris")))]
      let native_copy = {
          // Bound WSL native setup: even initialization can block forever.
-         let clipboard = (!environment.wsl_session).then(arboard::Clipboard::new);
+         let clipboard = (environment.uses_native(text) && !environment.wsl_session)
 @@ -126,6 +126,10 @@
+     #[cfg(target_os = "android")]
      let native_copy = |_text: &str, _html: Option<&str>| {
          Err("native clipboard unavailable on Android".to_string())
-     };
++    };
 +    #[cfg(target_os = "solaris")]
 +    let native_copy = |_text: &str, _html: Option<&str>| {
 +        Err("native clipboard unavailable on Solaris".to_string())
-+    };
+     };
      // Decide before propagating setup success or failure: either result could otherwise
      // start a native write or fallback long after the user abandoned this request.
-     begin_delivery()?;
-@@ -271,7 +275,7 @@
+@@ -280,7 +284,7 @@
  }
  
  /// Write to the native clipboard. The TUI owns any process-wide stderr redirection.
@@ -61,15 +61,7 @@ diff --git a/codex-rs/tui/src/clipboard_copy.rs b/codex-rs/tui/src/clipboard_cop
 diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_paste.rs
 --- a/codex-rs/tui/src/clipboard_paste.rs
 +++ b/codex-rs/tui/src/clipboard_paste.rs
-@@ -6,6 +6,7 @@
- 
- use std::path::Path;
- use std::path::PathBuf;
-+#[cfg(not(any(target_os = "android", target_os = "solaris")))]
- use tempfile::Builder;
- 
- #[derive(Debug, Clone)]
-@@ -53,7 +54,7 @@
+@@ -117,7 +117,7 @@
  }
  
  /// Read the first clipboard image and encode it as a PNG attachment.
@@ -78,7 +70,7 @@ diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_pa
  pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
      let _span = tracing::debug_span!("paste_image_as_png").entered();
      tracing::debug!("attempting clipboard image read");
-@@ -75,7 +76,7 @@
+@@ -139,7 +139,7 @@
      Ok((png.into_inner(), info))
  }
  
@@ -87,7 +79,7 @@ diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_pa
  fn read_clipboard_image(
      clipboard: &mut arboard::Clipboard,
  ) -> Result<image::DynamicImage, PasteImageError> {
-@@ -122,8 +123,15 @@
+@@ -202,6 +202,13 @@
      ))
  }
  
@@ -98,26 +90,9 @@ diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_pa
 +    ))
 +}
 +
- /// Convenience: write to a temp file and return its path + info.
--#[cfg(not(target_os = "android"))]
-+#[cfg(not(any(target_os = "android", target_os = "solaris")))]
- pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
-     // First attempt: read image from system clipboard via arboard (native paths or image data).
-     match paste_image_as_png() {
-@@ -242,6 +250,13 @@
-     ))
- }
- 
-+#[cfg(target_os = "solaris")]
-+pub fn paste_image_to_temp_png() -> Result<(PathBuf, PastedImageInfo), PasteImageError> {
-+    Err(PasteImageError::ClipboardUnavailable(
-+        "clipboard image paste is unsupported on Solaris".into(),
-+    ))
-+}
-+
- /// Normalize pasted text for a single-line search query.
- pub(crate) fn normalize_pasted_search_query(pasted: &str) -> Option<String> {
-     let normalized = pasted.split_whitespace().collect::<Vec<_>>().join(" ");
+ /// WSL can read the Windows clipboard even when arboard cannot.
+ #[cfg(target_os = "linux")]
+ pub(crate) fn try_wsl_clipboard_fallback(
 diff --git a/codex-rs/tui/src/clipboard_paste/text.rs b/codex-rs/tui/src/clipboard_paste/text.rs
 --- a/codex-rs/tui/src/clipboard_paste/text.rs
 +++ b/codex-rs/tui/src/clipboard_paste/text.rs

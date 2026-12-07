@@ -542,8 +542,9 @@ patch_tui_solaris_terminal_input() {
   local tui_rs=${CODEX_SRC_DIR}/tui/src/tui.rs
   local event_stream_rs=${CODEX_SRC_DIR}/tui/src/tui/event_stream.rs
   local alternate_screen_rs=${CODEX_SRC_DIR}/tui/src/tui/alternate_screen.rs
+  local capabilities_rs=${CODEX_SRC_DIR}/tui/src/terminal_capabilities.rs
 
-  python3 - "${tui_rs}" "${event_stream_rs}" "${alternate_screen_rs}" <<'PY'
+  python3 - "${tui_rs}" "${event_stream_rs}" "${alternate_screen_rs}" "${capabilities_rs}" <<'PY'
 from pathlib import Path
 import sys
 
@@ -570,7 +571,7 @@ if new not in text:
         raise SystemExit("failed to patch tui.rs crossterm mode imports")
     text = text.replace(old, new, 1)
 
-old = """fn set_modes() -> Result<tmux::Options> {
+old = """fn set_modes() -> Result<terminal_capabilities::SessionCapabilities> {
     ensure_virtual_terminal_processing()?;
 
     execute!(stdout(), EnableBracketedPaste)?;
@@ -593,7 +594,7 @@ old = """fn set_modes() -> Result<tmux::Options> {
     Ok(options)
 }
 """
-new = """fn set_modes() -> Result<tmux::Options> {
+new = """fn set_modes() -> Result<terminal_capabilities::SessionCapabilities> {
     ensure_virtual_terminal_processing()?;
 
     enable_raw_mode()?;
@@ -620,10 +621,7 @@ new = """fn set_modes() -> Result<tmux::Options> {
     };
 
     #[cfg(target_os = \"solaris\")]
-    let options = tmux::Options {
-        mouse_capture: tmux::MouseCapture::DisabledByTmux,
-        ..tmux::Options::default()
-    };
+    let options = terminal_capabilities::SessionCapabilities::solaris_keyboard_only();
 
     Ok(options)
 }
@@ -663,7 +661,7 @@ old = """    #[cfg(unix)]
         match crate::terminal_probe::startup(
             crate::terminal_probe::DEFAULT_TIMEOUT,
             keyboard_probe,
-            probe_herdr,
+            probe_kitty_graphics,
         ) {
             Ok(probe) => {
                 tracing::info!(
@@ -698,7 +696,7 @@ new = """    #[cfg(all(unix, not(target_os = \"solaris\")))]
         match crate::terminal_probe::startup(
             crate::terminal_probe::DEFAULT_TIMEOUT,
             keyboard_probe,
-            probe_herdr,
+            probe_kitty_graphics,
         ) {
             Ok(probe) => {
                 tracing::info!(
@@ -734,13 +732,13 @@ if tui_rs.read_text() != text:
 alternate_screen_rs = Path(sys.argv[3])
 text = alternate_screen_rs.read_text()
 
-if "use super::tmux::MouseCapture;" not in text:
-    marker = "use super::tmux;\n"
+if "use crate::terminal_capabilities::MouseCapture;" not in text:
+    marker = "use crate::terminal_capabilities;\n"
     if marker not in text:
         raise SystemExit("failed to patch alternate_screen.rs mouse policy import")
     text = text.replace(
         marker,
-        marker + '#[cfg(target_os = "solaris")]\nuse super::tmux::MouseCapture;\n',
+        marker + '#[cfg(target_os = "solaris")]\nuse crate::terminal_capabilities::MouseCapture;\n',
         1,
     )
 
@@ -757,7 +755,7 @@ new = """        #[cfg(not(target_os = \"solaris\"))]
         // reader instead of crossterm's EventStream. Leave mouse handling to
         // the terminal or multiplexer so SGR mouse reports are not parsed as
         // escape keys and ordinary terminal text selection keeps working.
-        let mouse_capture = MouseCapture::DisabledByTmux;
+        let mouse_capture = MouseCapture::Disabled;
         self.keyboard_active.store(
             !cfg!(any(windows, target_os = \"solaris\"))
                 && !keyboard_modes::keyboard_enhancement_disabled(),
@@ -767,6 +765,16 @@ new = """        #[cfg(not(target_os = \"solaris\"))]
 if new not in text:
     if old not in text:
         raise SystemExit("failed to patch alternate_screen.rs enter")
+    text = text.replace(old, new, 1)
+
+old = """    pub(super) fn set_mouse_policy(&self, mouse: terminal_capabilities::MouseCapture) {
+"""
+new = old + """        #[cfg(target_os = \"solaris\")]
+        let mouse = { let _ = mouse; MouseCapture::Disabled };
+"""
+if new not in text:
+    if old not in text:
+        raise SystemExit("failed to patch alternate_screen.rs mouse policy")
     text = text.replace(old, new, 1)
 
 old = """        // The alternate stack is restored before the main stack, even for legacy overlays.
@@ -830,6 +838,22 @@ if solaris_test not in text:
 
 if alternate_screen_rs.read_text() != text:
     alternate_screen_rs.write_text(text)
+
+capabilities_rs = Path(sys.argv[4])
+text = capabilities_rs.read_text()
+old = "impl SessionCapabilities {\n"
+new = old + """    #[cfg(target_os = \"solaris\")]
+    pub(crate) fn solaris_keyboard_only() -> Self {
+        Self { mouse_capture: MouseCapture::Disabled, virtual_image_base: None }
+    }
+
+"""
+if new not in text:
+    if old not in text:
+        raise SystemExit("failed to patch terminal_capabilities.rs Solaris constructor")
+    text = text.replace(old, new, 1)
+if capabilities_rs.read_text() != text:
+    capabilities_rs.write_text(text)
 
 event_stream_rs = Path(sys.argv[2])
 text = event_stream_rs.read_text()
@@ -1175,18 +1199,18 @@ if "solaris input receiver dropped" not in text:
 old = """                    Poll::Ready(Some(Err(err))) => {
                         #[cfg(target_os = \"solaris\")]
                         tracing::warn!(error = %err, \"resetting tui event source after read error\");
-                        *state = EventBrokerState::Start;
+                        state.source = EventBrokerState::Start;
                         continue;
                     }
                     Poll::Ready(None) => {
                         #[cfg(target_os = \"solaris\")]
                         tracing::warn!(\"resetting tui event source after unexpected EOF\");
-                        *state = EventBrokerState::Start;
+                        state.source = EventBrokerState::Start;
                         continue;
                     }
 """
 new = """                    Poll::Ready(Some(Err(_))) | Poll::Ready(None) => {
-                        *state = EventBrokerState::Start;
+                        state.source = EventBrokerState::Start;
                         return Poll::Ready(None);
                     }
 """

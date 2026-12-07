@@ -13,6 +13,8 @@ its richer policy can be represented without weakening the sandbox.
 Adapt the Solaris launcher to the shared SandboxBackend interface. Authorize
 all paths in metadata batches and reject managed networking this backend
 cannot enforce; keep general command execution on its existing approval path.
+Resolve authorization from the complete launch request before adding runtime
+executable grants, preserving its workspace roots and command environment.
 
 diff --git a/codex-rs/exec-server-protocol/src/protocol.rs b/codex-rs/exec-server-protocol/src/protocol.rs
 --- a/codex-rs/exec-server-protocol/src/protocol.rs
@@ -28,7 +30,7 @@ diff --git a/codex-rs/exec-server-protocol/src/protocol.rs b/codex-rs/exec-serve
 diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/fs_sandbox.rs
 --- a/codex-rs/exec-server/src/fs_sandbox.rs
 +++ b/codex-rs/exec-server/src/fs_sandbox.rs
-@@ -3,11 +3,25 @@
+@@ -4,13 +4,27 @@
  use std::time::Duration;
  
  use codex_exec_server_protocol::JSONRPCErrorError;
@@ -36,10 +38,12 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +use codex_protocol::models::PermissionProfile;
 +#[cfg(target_os = "solaris")]
 +use codex_protocol::permissions::FileSystemAccessMode;
+ use codex_protocol::permissions::FileSystemPath;
 +#[cfg(target_os = "solaris")]
 +use codex_protocol::permissions::FileSystemSandboxEntry;
 +#[cfg(target_os = "solaris")]
 +use codex_protocol::permissions::FileSystemSandboxPolicy;
+ use codex_protocol::permissions::FileSystemSpecialPath;
 +#[cfg(target_os = "solaris")]
 +use codex_protocol::permissions::NetworkSandboxPolicy;
 +#[cfg(target_os = "solaris")]
@@ -54,7 +58,7 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
  use codex_utils_path_uri::PathUri;
  use codex_utils_pty::Child;
  use codex_utils_pty::ChildStdin;
-@@ -64,7 +78,7 @@
+@@ -67,7 +81,7 @@
          sandbox: &FileSystemSandboxContext,
          request: FsHelperRequest,
      ) -> Result<FsHelperPayload, JSONRPCErrorError> {
@@ -63,7 +67,7 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
          let request_json = serde_json::to_vec(&request).map_err(json_error)?;
          run_command(command, request_json).await
      }
-@@ -72,20 +86,30 @@
+@@ -75,10 +89,19 @@
      pub(crate) async fn prepare_command(
          &self,
          sandbox: &FileSystemSandboxContext,
@@ -73,18 +77,18 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +        let command = self.sandbox_command_inner(sandbox, request)?;
          crate::run_integrity_checks((&command).into()).await;
          Ok(command)
-     }
- 
++    }
++
 +    #[cfg(test)]
 +    fn sandbox_command(
 +        &self,
 +        sandbox: &FileSystemSandboxContext,
 +    ) -> Result<SandboxExecRequest, JSONRPCErrorError> {
 +        self.sandbox_command_inner(sandbox, None)
-+    }
-+
+     }
+ 
      #[tracing::instrument(
-         name = "fs.sandbox_prepare",
+@@ -86,9 +109,10 @@
          skip_all,
          fields(permission_entries = tracing::field::Empty)
      )]
@@ -96,19 +100,31 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
      ) -> Result<SandboxExecRequest, JSONRPCErrorError> {
          let helper = &self.runtime_paths.codex_self_exe;
          let sandbox_manager = SandboxManager::for_file_system_helpers()
-@@ -113,10 +137,38 @@
+@@ -152,21 +176,50 @@
              managed_network: None,
              additional_permissions: None,
          };
++        let transform_request = SandboxTransformRequest {
++            command,
++            permissions: &sandbox.permissions,
++            workspace_roots: Some(&sandbox.workspace_roots),
++            selection,
++            network: Default::default(),
++            sandbox_policy_cwd: &sandbox.cwd,
++            executables: SandboxExecutables::Executor {
++                codex: helper,
++                linux_sandbox: self.runtime_paths.codex_linux_sandbox_exe.as_ref(),
++                arg0: None,
++            },
++            use_legacy_landlock: sandbox.use_legacy_landlock,
++            windows_sandbox_level,
++        };
 +        #[cfg(target_os = "solaris")]
 +        let narrowed_permissions = request
 +            .map(|request| -> Result<PermissionProfile, JSONRPCErrorError> {
-+                let bound = SandboxManager::resolve_file_system_helper_permissions(
-+                    &sandbox.permissions,
-+                    &sandbox.cwd,
-+                    &sandbox.workspace_roots,
-+                )
-+                .map_err(io_error)?;
++                let bound =
++                    SandboxManager::resolve_file_system_helper_permissions(&transform_request)
++                        .map_err(io_error)?;
 +                let (policy, _) = bound.to_runtime_permissions();
 +                let cwd = sandbox.cwd.to_abs_path().map_err(io_error)?;
 +                let policy =
@@ -130,16 +146,30 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +        };
          let mut request = sandbox_manager
              .transform(SandboxTransformRequest {
-                 command,
+-                command,
 -                permissions: &sandbox.permissions,
+-                workspace_roots: Some(&sandbox.workspace_roots),
+-                selection,
+-                network: Default::default(),
+-                sandbox_policy_cwd: &sandbox.cwd,
+-                executables: SandboxExecutables::Executor {
+-                    codex: helper,
+-                    linux_sandbox: self.runtime_paths.codex_linux_sandbox_exe.as_ref(),
+-                    arg0: None,
+-                },
+-                use_legacy_landlock: sandbox.use_legacy_landlock,
+-                windows_sandbox_level,
 +                permissions,
-                 workspace_roots: Some(&sandbox.workspace_roots),
-                 selection,
-                 network: Default::default(),
-@@ -145,6 +197,103 @@
++                ..transform_request
+             })
+             .map_err(|err| match err {
+                 codex_sandboxing::SandboxTransformError::SandboxUnavailable => invalid_request(
+@@ -186,6 +239,103 @@
+         request.sandbox_override = sandbox.sandbox_override;
+         Ok(request)
      }
- }
- 
++}
++
 +#[cfg(target_os = "solaris")]
 +fn solaris_helper_file_system_policy(
 +    original: &FileSystemSandboxPolicy,
@@ -235,15 +265,14 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +    }
 +
 +    Ok(FileSystemSandboxPolicy::restricted(entries))
-+}
-+
- fn helper_env() -> HashMap<String, String> {
-     helper_env_from_vars(std::env::vars_os())
  }
-@@ -408,6 +557,146 @@
+ 
+ fn helper_env() -> HashMap<String, String> {
+@@ -450,6 +600,164 @@
+     use super::helper_env;
      use super::helper_env_from_vars;
      use super::helper_env_key_is_allowed;
- 
++
 +    #[cfg(target_os = "solaris")]
 +    #[test]
 +    fn solaris_helper_authorizes_bound_workspace_roots() {
@@ -268,9 +297,27 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +            ] {
 +                let bound =
 +                    codex_sandboxing::SandboxManager::resolve_file_system_helper_permissions(
-+                        &permissions,
-+                        &PathUri::from_abs_path(&cwd),
-+                        &roots,
++                        &codex_sandboxing::SandboxTransformRequest {
++                            command: codex_sandboxing::SandboxCommand {
++                                program: "codex".into(),
++                                args: vec![],
++                                cwd: PathUri::from_abs_path(&cwd),
++                                env: HashMap::new(),
++                                managed_network: None,
++                                additional_permissions: None,
++                            },
++                            permissions: &permissions,
++                            workspace_roots: Some(&roots),
++                            selection: codex_sandboxing::SandboxSelection::Explicit(
++                                codex_sandboxing::SandboxType::SolarisExtendedPrivileges,
++                            ),
++                            network: Default::default(),
++                            sandbox_policy_cwd: &PathUri::from_abs_path(&cwd),
++                            executables: codex_sandboxing::SandboxExecutables::Launcher(None),
++                            use_legacy_landlock: false,
++                            windows_sandbox_level:
++                                codex_protocol::config_types::WindowsSandboxLevel::Disabled,
++                        },
 +                    )
 +                    .expect("resolved helper policy");
 +                let (bound, _) = bound.to_runtime_permissions();
@@ -383,10 +430,9 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +            )
 +        );
 +    }
-+
+ 
      #[test]
      fn helper_env_carries_only_allowlisted_runtime_vars() {
-         let env = helper_env();
 diff --git a/codex-rs/exec-server/src/local_process.rs b/codex-rs/exec-server/src/local_process.rs
 --- a/codex-rs/exec-server/src/local_process.rs
 +++ b/codex-rs/exec-server/src/local_process.rs
@@ -403,7 +449,7 @@ diff --git a/codex-rs/exec-server/src/local_process.rs b/codex-rs/exec-server/sr
 diff --git a/codex-rs/exec-server/src/process.rs b/codex-rs/exec-server/src/process.rs
 --- a/codex-rs/exec-server/src/process.rs
 +++ b/codex-rs/exec-server/src/process.rs
-@@ -32,6 +32,9 @@
+@@ -35,6 +35,9 @@
          Some(ProcessSandboxType::None) => Some(SandboxType::None),
          Some(ProcessSandboxType::MacosSeatbelt) => Some(SandboxType::MacosSeatbelt),
          Some(ProcessSandboxType::LinuxSeccomp) => Some(SandboxType::LinuxSeccomp),
@@ -463,7 +509,7 @@ diff --git a/codex-rs/protocol/src/sandbox.rs b/codex-rs/protocol/src/sandbox.rs
 diff --git a/codex-rs/sandboxing/src/lib.rs b/codex-rs/sandboxing/src/lib.rs
 --- a/codex-rs/sandboxing/src/lib.rs
 +++ b/codex-rs/sandboxing/src/lib.rs
-@@ -8,6 +8,8 @@
+@@ -10,6 +10,8 @@
  mod sandbox_integrity;
  #[cfg(target_os = "macos")]
  pub mod seatbelt;
@@ -472,7 +518,7 @@ diff --git a/codex-rs/sandboxing/src/lib.rs b/codex-rs/sandboxing/src/lib.rs
  mod spawn;
  mod terminal_queries;
  mod violation;
-@@ -113,6 +115,14 @@
+@@ -115,6 +117,14 @@
              SandboxTransformError::WindowsSandboxPreparation(message) => {
                  CodexErr::UnsupportedOperation(message)
              }
@@ -490,7 +536,7 @@ diff --git a/codex-rs/sandboxing/src/lib.rs b/codex-rs/sandboxing/src/lib.rs
 diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manager.rs
 --- a/codex-rs/sandboxing/src/manager.rs
 +++ b/codex-rs/sandboxing/src/manager.rs
-@@ -243,6 +243,10 @@
+@@ -244,6 +244,10 @@
      SeatbeltUnavailable,
      #[cfg(target_os = "windows")]
      WindowsSandboxPreparation(String),
@@ -502,9 +548,10 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
  
  impl std::fmt::Display for SandboxTransformError {
 @@ -283,6 +287,17 @@
+             #[cfg(target_os = "windows")]
              Self::WindowsSandboxPreparation(err) => {
                  write!(f, "failed to prepare Windows sandbox: {err}")
-             }
++            }
 +            #[cfg(target_os = "solaris")]
 +            Self::SolarisSandboxPreparation(err) => {
 +                write!(f, "failed to prepare Solaris sandbox wrapper: {err}")
@@ -515,11 +562,10 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
 +                    f,
 +                    "Solaris extended privilege sandbox is only available on Solaris"
 +                )
-+            }
+             }
          }
      }
- }
-@@ -304,6 +319,10 @@
+@@ -305,6 +320,10 @@
              Self::SeatbeltUnavailable => None,
              #[cfg(target_os = "windows")]
              Self::WindowsSandboxPreparation(_) => None,
@@ -530,7 +576,7 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
          }
      }
  }
-@@ -390,6 +409,31 @@
+@@ -398,6 +417,28 @@
          self
      }
  
@@ -545,16 +591,13 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
 +    /// Resolve request authorization before adding runtime executable grants.
 +    #[cfg(target_os = "solaris")]
 +    pub fn resolve_file_system_helper_permissions(
-+        permissions: &PermissionProfile,
-+        policy_cwd: &PathUri,
-+        workspace_roots: &[PathUri],
++        request: &SandboxTransformRequest<'_>,
 +    ) -> io::Result<PermissionProfile> {
 +        PreparedLaunchPolicy::resolve(
-+            permissions.clone(),
-+            policy_cwd,
-+            Some(workspace_roots),
-+            &[],
++            request.permissions.clone(),
++            request,
 +            &SandboxOperation::FileSystemHelper,
++            &[],
 +        )
 +        .map(|policy| policy.permissions)
 +    }
@@ -562,7 +605,7 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
      pub fn select_initial(
          &self,
          permission_profile: &PermissionProfile,
-@@ -406,7 +450,8 @@
+@@ -414,7 +455,8 @@
          if cfg!(windows) && windows_sandbox_type == SandboxType::WindowsMxc {
              return SandboxType::WindowsMxc;
          }
@@ -572,7 +615,7 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
      }
  
      /// Returns whether the request needs a sandbox, independently of whether
-@@ -535,7 +580,9 @@
+@@ -568,7 +610,9 @@
              SandboxType::WindowsRestrictedToken if is_file_system_helper => {
                  sandbox_exe.map(Path::as_os_str)
              }
@@ -583,7 +626,7 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
          }
          .filter(|path| path.to_str().is_none())
          .map(OsStr::to_owned);
-@@ -611,6 +658,20 @@
+@@ -630,6 +674,20 @@
              },
              #[cfg(not(target_os = "macos"))]
              SandboxType::MacosSeatbelt => return Err(SandboxTransformError::SeatbeltUnavailable),
@@ -607,10 +650,11 @@ diff --git a/codex-rs/sandboxing/src/manager.rs b/codex-rs/sandboxing/src/manage
 diff --git a/codex-rs/sandboxing/src/manager_tests.rs b/codex-rs/sandboxing/src/manager_tests.rs
 --- a/codex-rs/sandboxing/src/manager_tests.rs
 +++ b/codex-rs/sandboxing/src/manager_tests.rs
-@@ -26,6 +26,133 @@
+@@ -25,6 +25,133 @@
+ use pretty_assertions::assert_eq;
  use std::collections::HashMap;
  use tempfile::TempDir;
- 
++
 +#[cfg(target_os = "solaris")]
 +mod solaris_tests {
 +    use super::*;
@@ -737,12 +781,10 @@ diff --git a/codex-rs/sandboxing/src/manager_tests.rs b/codex-rs/sandboxing/src/
 +        );
 +    }
 +}
-+
+ 
  #[test]
  fn danger_full_access_defaults_to_no_sandbox_without_network_requirements() {
-     let manager = SandboxManager::new();
 diff --git a/codex-rs/sandboxing/src/solaris.rs b/codex-rs/sandboxing/src/solaris.rs
-new file mode 100644
 --- /dev/null
 +++ b/codex-rs/sandboxing/src/solaris.rs
 @@ -0,0 +1,176 @@
@@ -954,7 +996,7 @@ diff --git a/codex-rs/sandboxing/src/violation.rs b/codex-rs/sandboxing/src/viol
 diff --git a/codex-rs/cli/src/debug_sandbox.rs b/codex-rs/cli/src/debug_sandbox.rs
 --- a/codex-rs/cli/src/debug_sandbox.rs
 +++ b/codex-rs/cli/src/debug_sandbox.rs
-@@ -495,6 +495,7 @@
+@@ -523,6 +523,7 @@
          WindowsMxc => Some(std::env::current_exe()?),
          SandboxBackend::None
          | SandboxBackend::MacosSeatbelt

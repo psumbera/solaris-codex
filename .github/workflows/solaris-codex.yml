@@ -70,7 +70,7 @@ jobs:
             build/install/codex/bin/codex-code-mode-host --help
 
             python3 -m unittest test_codex_status.py test_patch_series.py \
-              test_vendor_patches.py test_v8_headers.py
+              test_vendor_patches.py test_v8_headers.py test_tui_input.py
             . ./versions.sh
             CODEX_SOURCE="$WORK/build/src/codex-rust-v$SOLARIS_CODEX_VERSION"
             python3 smoke-tools.py \

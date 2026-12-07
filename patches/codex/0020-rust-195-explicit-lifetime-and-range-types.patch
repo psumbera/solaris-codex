@@ -1,0 +1,135 @@
+Keep explicit borrowed types compatible with Rust 1.95.
+
+The constant refers to a string literal, not the lifetime of the borrowed
+catalog hint. Name its static lifetime explicitly; do not suppress the
+elided_lifetimes_in_associated_constant lint or change the wire value.
+
+Use std::ops::Range and a checked borrowed-slice offset helper instead of
+the newer std::range and str::substr_range APIs. Preserve file-link byte
+offsets without searching by value, which breaks repeated identical links.
+Test Unicode boundaries, foreign allocations, and repeated wrapped links.
+Clone the legacy non-Copy range when reusing its bounds in link styling.
+
+diff --git a/codex-rs/core/src/context/world_state/top_level_tools.rs b/codex-rs/core/src/context/world_state/top_level_tools.rs
+--- a/codex-rs/core/src/context/world_state/top_level_tools.rs
++++ b/codex-rs/core/src/context/world_state/top_level_tools.rs
+@@ -496,7 +496,7 @@
+ pub(crate) struct IncrementalToolsUpdate<'a>(pub(crate) Cow<'a, str>);
+ 
+ impl IncrementalToolsUpdate<'_> {
+-    pub(crate) const KIND: &str = "tools.incremental_update";
++    pub(crate) const KIND: &'static str = "tools.incremental_update";
+ }
+ 
+ impl ContextualUserFragment for IncrementalToolsUpdate<'_> {
+diff --git a/codex-rs/tui/src/markdown_render/local_links.rs b/codex-rs/tui/src/markdown_render/local_links.rs
+--- a/codex-rs/tui/src/markdown_render/local_links.rs
++++ b/codex-rs/tui/src/markdown_render/local_links.rs
+@@ -142,12 +142,20 @@
+     .then_some(FileLink { path, location })
+ }
+ 
++// Stable equivalent of str::substr_range for actual borrowed slices, not text matches.
++fn borrowed_substring_range(text: &str, part: &str) -> Option<std::ops::Range<usize>> {
++    let start = (part.as_ptr() as usize).checked_sub(text.as_ptr() as usize)?;
++    let end = start.checked_add(part.len())?;
++    text.get(start..end)?;
++    Some(start..end)
++}
++
+ /// Recognize complete, path-shaped range tokens in prose. Explicit Markdown links also
+ /// support spaces and extensionless filenames. Never infer a file from a bare number or URL.
+ pub(super) fn bare_file_ranges<'a>(
+     text: &'a str,
+     prefix: &str,
+-) -> impl Iterator<Item = (std::range::Range<usize>, FileLink)> + 'a {
++) -> impl Iterator<Item = (std::ops::Range<usize>, FileLink)> + 'a {
+     // A formatting boundary may split a path or URL (e.g. src/__tests__/file.ts).
+     // Only start a link on a complete token, including one enclosed in emphasis.
+     let prefix = prefix.strip_suffix('\\').unwrap_or(prefix);
+@@ -159,7 +167,7 @@
+             ch.is_whitespace() || matches!(ch, '(' | '[' | '<' | '|' | '>' | '"' | '\'')
+         });
+     text.split_whitespace().filter_map(move |token| {
+-        if !at_boundary && text.substr_range(token)?.start == 0 {
++        if !at_boundary && borrowed_substring_range(text, token)?.start == 0 {
+             return None;
+         }
+         let token =
+@@ -196,7 +204,7 @@
+         {
+             return None;
+         }
+-        Some((text.substr_range(candidate)?, link))
++        Some((borrowed_substring_range(text, candidate)?, link))
+     })
+ }
+ 
+diff --git a/codex-rs/tui/src/markdown_render/web_links.rs b/codex-rs/tui/src/markdown_render/web_links.rs
+--- a/codex-rs/tui/src/markdown_render/web_links.rs
++++ b/codex-rs/tui/src/markdown_render/web_links.rs
+@@ -31,11 +31,11 @@
+     let mut previous_byte = 0;
+     let mut previous_column = 0;
+     for (range, file) in super::local_links::bare_file_ranges(text, prefix) {
+-        if !is_hidden_destination(&text[range]) {
++        if !is_hidden_destination(&text[range.clone()]) {
+             continue;
+         }
+         let start = previous_column + source_text_width(&text[previous_byte..range.start]);
+-        let end = start + source_text_width(&text[range]);
++        let end = start + source_text_width(&text[range.clone()]);
+         previous_byte = range.end;
+         previous_column = end;
+         let mut link = TerminalHyperlink::document(start..end, file);
+diff --git a/codex-rs/tui/src/markdown_render/local_links_tests.rs b/codex-rs/tui/src/markdown_render/local_links_tests.rs
+--- a/codex-rs/tui/src/markdown_render/local_links_tests.rs
++++ b/codex-rs/tui/src/markdown_render/local_links_tests.rs
+@@ -5,6 +5,47 @@
+ use super::sidebar_file_link;
+ use super::trim_trailing_local_path_separator;
+ use pretty_assertions::assert_eq;
++
++#[test]
++fn borrowed_substring_ranges_preserve_identity_and_utf8_boundaries() {
++    let text = "\u{e9} foo foo";
++    assert_eq!(
++        super::borrowed_substring_range(text, &text[3..6]),
++        Some(3..6)
++    );
++    assert_eq!(
++        super::borrowed_substring_range(text, &text[7..]),
++        Some(7..10)
++    );
++    assert_eq!(
++        super::borrowed_substring_range(text, &text[..0]),
++        Some(0..0)
++    );
++    assert_eq!(
++        super::borrowed_substring_range(text, &text[10..]),
++        Some(10..10)
++    );
++    let separate = String::from("foo");
++    assert_eq!(super::borrowed_substring_range(text, &separate), None);
++    assert_eq!(super::borrowed_substring_range(&text[3..6], text), None);
++    let mid_character = std::str::from_utf8(&text.as_bytes()[1..1]).unwrap();
++    assert_eq!(super::borrowed_substring_range(text, mid_character), None);
++}
++
++#[test]
++fn bare_file_ranges_keep_repeated_unicode_prefixed_link_offsets() {
++    let text = "\u{e9} (src/main.rs:1-3) src/main.rs:1-3";
++    let ranges: Vec<_> = super::bare_file_ranges(text, "")
++        .map(|(range, _)| range)
++        .collect();
++    let token = "src/main.rs:1-3";
++    let first = text.find(token).unwrap();
++    let second = text.rfind(token).unwrap();
++    assert_eq!(
++        ranges,
++        vec![first..first + token.len(), second..second + token.len()]
++    );
++}
+ 
+ #[test]
+ fn trailing_separator_trimming_preserves_local_roots() {

@@ -10,7 +10,7 @@ Use the same native PID type in the PTY child lifecycle tests.
 diff --git a/codex-rs/exec-server/src/shell_snapshot_process.rs b/codex-rs/exec-server/src/shell_snapshot_process.rs
 --- a/codex-rs/exec-server/src/shell_snapshot_process.rs
 +++ b/codex-rs/exec-server/src/shell_snapshot_process.rs
-@@ -51,7 +51,7 @@ impl SnapshotCapture {
+@@ -51,7 +51,7 @@
                  if unsafe {
                      libc::waitid(
                          libc::P_PID,

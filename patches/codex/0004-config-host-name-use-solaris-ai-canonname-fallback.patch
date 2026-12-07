@@ -12,22 +12,21 @@ Why it is needed:
   `cannot find value AI_CANONNAME in crate libc`
 
 diff --git a/codex-rs/config/src/host_name.rs b/codex-rs/config/src/host_name.rs
-index 7f92bfc..c49dff2 100644
 --- a/codex-rs/config/src/host_name.rs
 +++ b/codex-rs/config/src/host_name.rs
-@@ -14,6 +14,11 @@ static OS_HOST_NAME: LazyLock<Option<String>> = LazyLock::new(|| {
+@@ -13,6 +13,11 @@
+     let kernel_hostname = gethostname::gethostname();
      normalize_host_name(&kernel_hostname.to_string_lossy())
  });
- 
++
 +#[cfg(target_os = "solaris")]
 +const AI_CANONNAME_FLAG: i32 = 0x0010;
 +#[cfg(not(target_os = "solaris"))]
 +const AI_CANONNAME_FLAG: i32 = libc::AI_CANONNAME;
-+
+ 
  /// Returns a process-cached canonical hostname, falling back to the normalized
  /// kernel hostname. The first call on Unix may perform blocking DNS resolution.
- pub fn host_name() -> Option<String> {
-@@ -49,7 +54,7 @@ fn normalize_host_name(hostname: &str) -> Option<String> {
+@@ -49,7 +54,7 @@
  #[cfg(unix)]
  fn local_fqdn_for_hostname(hostname: &str) -> Option<String> {
      let hints = AddrInfoHints {

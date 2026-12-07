@@ -5,7 +5,7 @@ linked Linux executable cannot run on Solaris.
 diff --git a/codex-rs/code-mode-protocol/build.rs b/codex-rs/code-mode-protocol/build.rs
 --- a/codex-rs/code-mode-protocol/build.rs
 +++ b/codex-rs/code-mode-protocol/build.rs
-@@ -5,7 +5,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
+@@ -5,7 +5,11 @@
      println!("cargo:rerun-if-changed=src/grpc");
  
      let mut config = tonic_prost_build::Config::new();

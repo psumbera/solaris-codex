@@ -106,7 +106,7 @@ diff --git a/codex-rs/utils/pty/src/unix_io.rs b/codex-rs/utils/pty/src/unix_io.
 diff --git a/codex-rs/utils/pty/src/process.rs b/codex-rs/utils/pty/src/process.rs
 --- a/codex-rs/utils/pty/src/process.rs
 +++ b/codex-rs/utils/pty/src/process.rs
-@@ -264,6 +264,12 @@
+@@ -261,6 +261,12 @@
              && let Some(handle) = h.take()
          {
              handle.abort();

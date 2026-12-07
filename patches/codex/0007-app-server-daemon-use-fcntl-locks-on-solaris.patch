@@ -42,10 +42,12 @@ diff --git a/codex-rs/app-server-daemon/src/backend/pid.rs b/codex-rs/app-server
  fn try_lock_file(file: &fs::File) -> Result<bool> {
      use std::os::fd::AsRawFd;
  
-@@ -681,6 +681,35 @@
+@@ -679,6 +679,35 @@
+         return Ok(false);
+     }
      Err(err).context("failed to lock pid reservation")
- }
- 
++}
++
 +#[cfg(target_os = "solaris")]
 +fn try_lock_file(file: &fs::File) -> Result<bool> {
 +    use std::os::fd::AsRawFd;
@@ -73,11 +75,9 @@ diff --git a/codex-rs/app-server-daemon/src/backend/pid.rs b/codex-rs/app-server
 +        }
 +        _ => Err(err),
 +    }
-+}
-+
+ }
+ 
  #[cfg(not(any(unix, windows)))]
- fn try_lock_file(_file: &fs::File) -> Result<bool> {
-     bail!("pid-managed app-server startup is unsupported on this platform")
 @@ -714,14 +743,9 @@
      }
      #[cfg(unix)]
@@ -132,7 +132,7 @@ diff --git a/codex-rs/app-server-daemon/src/backend/pid.rs b/codex-rs/app-server
 diff --git a/codex-rs/app-server-daemon/src/lib.rs b/codex-rs/app-server-daemon/src/lib.rs
 --- a/codex-rs/app-server-daemon/src/lib.rs
 +++ b/codex-rs/app-server-daemon/src/lib.rs
-@@ -1262,7 +1262,7 @@
+@@ -1292,7 +1292,7 @@
      }
  }
  
@@ -141,10 +141,12 @@ diff --git a/codex-rs/app-server-daemon/src/lib.rs b/codex-rs/app-server-daemon/
  fn try_lock_file(file: &tokio::fs::File) -> Result<bool> {
      use std::os::fd::AsRawFd;
  
-@@ -1278,6 +1278,35 @@
+@@ -1306,6 +1306,35 @@
+         return Ok(false);
+     }
      Err(err).context("failed to lock daemon operation")
- }
- 
++}
++
 +#[cfg(target_os = "solaris")]
 +fn try_lock_file(file: &tokio::fs::File) -> Result<bool> {
 +    use std::os::fd::AsRawFd;
@@ -172,8 +174,6 @@ diff --git a/codex-rs/app-server-daemon/src/lib.rs b/codex-rs/app-server-daemon/
 +        }
 +        _ => Err(err),
 +    }
-+}
-+
+ }
+ 
  #[cfg(not(any(unix, windows)))]
- fn try_lock_file(_file: &tokio::fs::File) -> Result<bool> {
-     Ok(true)
