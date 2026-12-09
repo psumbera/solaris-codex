@@ -227,17 +227,36 @@ patch series under `patches/codex/` before vendoring:
   place of newer substring APIs. Wire values and link offsets stay unchanged;
   tests cover Unicode boundaries and repeated identical links.
 
-Before vendoring, `patch_tui_solaris_terminal_input()` keeps the TUI off
-terminal capability probes that stalled some Solaris PTYs, replaces the
-unreliable default `crossterm::event::EventStream` path with a Solaris input
-reader, leaves mouse reporting to the terminal or multiplexer so normal text
-selection remains available, prefers an ASCII-safe presentation on older
-terminals, and redraws the onboarding flow so the actionable step stays visible
-on smaller PTYs.
+The TUI uses upstream Crossterm input on Solaris, including mouse events,
+bracketed paste, focus, resizing, and terminal capability probes. The old
+keyboard-only reader and forced mouse-disable workaround are retired now that
+the pinned Crossterm and patched Mio combination supports native terminal input.
+Fullscreen mode can handle selection and file-preview clicks; scrollback mode
+leaves gestures to the terminal. The upstream tmux mouse policy is preserved.
+The upstream reader preserves cursor-key modifiers, restoring Shift-Left and
+Alt-Up for editing queued inputs; the retired decoder discarded these modifiers.
+GNU screen can still discard OSC 8 web hyperlinks independently of mouse input.
 
-`python3 -m unittest test_tui_input.py` checks the prepared terminal rewrites
-for idempotence, disabled mouse capture even after session-policy updates,
-and fatal rejection of an unknown terminal-capability source layout.
+Before vendoring, `patch_tui_solaris_terminal_input()` runs
+`restore-tui-input.py` to migrate the four files rewritten in older cached
+source trees, preserving unrelated patches and compiled dependencies. Fresh
+upstream files are unchanged. `python3 -m unittest test_tui_input.py` checks
+native event and mouse policies, migration idempotence, and rejection of an
+unknown source layout before any file is rewritten.
+
+After building the pinned dependencies, exercise the actual Crossterm event
+reader through isolated PTYs (no login or LLM requests):
+
+```sh
+python3 test-terminal-input.py direct --output "$PWD/build/input-direct"
+python3 test-terminal-input.py screen --output "$PWD/build/input-screen"
+python3 test-terminal-input.py tmux --output "$PWD/build/input-tmux"
+```
+
+Use a new output directory for each run. These checks cover keyboard and mouse
+events, Shift/Alt cursor modifiers (including Shift-Left and Alt-Up for editing
+queued messages), bracketed Unicode paste, resize, reader drop/restart, and idle CPU.
+Only private screen sessions and a private tmux socket are used.
 
 After `cargo vendor`, `build-codex.sh` still applies the remaining Solaris
 vendored-crate rewrites in place:
