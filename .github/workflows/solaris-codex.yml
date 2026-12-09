@@ -15,6 +15,9 @@ on:
       - "versions.sh"
       - "smoke-tools.py"
       - "test_*.py"
+      - "test-*.py"
+      - "tests/**"
+      - "restore-tui-input.py"
       - "patches/**"
       - "support/**"
   workflow_dispatch:
@@ -48,7 +51,7 @@ jobs:
           prepare: |
             uname -a
             zfs set volsize=8g rpool/swap
-            pkg install developer/llvm/clang
+            pkg install developer/llvm/clang terminal/screen
           run: |
             set -eu
 
@@ -73,6 +76,13 @@ jobs:
               test_vendor_patches.py test_v8_headers.py test_tui_input.py
             . ./versions.sh
             CODEX_SOURCE="$WORK/build/src/codex-rust-v$SOLARIS_CODEX_VERSION"
+            python3 test-terminal-input.py direct --output "$WORK/build/ci-terminal-input"
+            python3 test-resume-startup.py direct \
+              --codex "$WORK/build/install/codex/bin/codex" \
+              --output "$WORK/build/ci-resume-direct"
+            python3 test-resume-startup.py screen \
+              --codex "$WORK/build/install/codex/bin/codex" \
+              --output "$WORK/build/ci-resume-screen"
             python3 smoke-tools.py \
               --codex "$WORK/build/install/codex/bin/codex" \
               --catalog "$CODEX_SOURCE/codex-rs/models-manager/models.json" \

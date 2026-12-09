@@ -22,7 +22,18 @@ fn main() -> io::Result<()> {
 }
 
 fn run() -> io::Result<()> {
+    #[cfg(target_os = "solaris")]
+    let stdio_flags = [descriptor_flags(0), descriptor_flags(1)];
     let mut stream = EventStream::new();
+    #[cfg(target_os = "solaris")]
+    {
+        assert_eq!(descriptor_flags(0), stdio_flags[0], "stdin flags changed");
+        assert_eq!(descriptor_flags(1), stdio_flags[1], "stdout flags changed");
+        let private_reader = (3..128).any(|fd| unsafe {
+            libc::isatty(fd) == 1 && descriptor_flags(fd) & libc::O_NONBLOCK != 0
+        });
+        assert!(private_reader, "no independent nonblocking terminal reader");
+    }
     execute!(
         io::stdout(),
         EnableMouseCapture,
@@ -48,4 +59,10 @@ fn run() -> io::Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(target_os = "solaris")]
+fn descriptor_flags(fd: i32) -> i32 {
+    // This only observes descriptor flags; it never changes the terminal.
+    unsafe { libc::fcntl(fd, libc::F_GETFL) }
 }

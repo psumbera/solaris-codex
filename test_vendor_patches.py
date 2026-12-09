@@ -38,9 +38,11 @@ class VendorPatchTests(unittest.TestCase):
         function = (script.split(name + "() {", 1)[1]
                     .split("\npatch_", 1)[0].rsplit("\n}", 1)[0])
         return subprocess.run(
-            ["bash", "-c", "set -e\ndie() { exit 1; }\nlog() { :; }\n" + name +
+            ["bash", "-c", "set -e\ndie() { exit 1; }\nlog() { :; }\n"
+             'test_cargo() { printf "%s\\n" "$*" >> "$CODEX_SRC_DIR/cargo-clean.log"; }\n' + name +
              "() {" + function + "\n}\n" + name],
-            env=dict(os.environ, CODEX_VENDOR_DIR=str(self.vendor), **environment),
+            env={**os.environ, "CODEX_VENDOR_DIR": str(self.vendor),
+                 "CODEX_SRC_DIR": str(self.vendor), "CARGO": "test_cargo", **environment},
             capture_output=True, text=True, timeout=30,
         )
 
@@ -138,6 +140,49 @@ class VendorPatchTests(unittest.TestCase):
             hashlib.sha256(files["src/sys/unix/selector/event_ports.rs"].encode()).hexdigest()
         )
         return root
+
+    def crossterm(self, manifest=None):
+        return self.crate("crossterm", {
+            "Cargo.toml": manifest if manifest is not None else
+                'features = [\n    "stdio",\n    "termios",\n]\n',
+            "src/event/source/unix/mio.rs":
+                "impl UnixInternalEventSource {\n"
+                "    pub fn new() -> io::Result<Self> {\n"
+                "        UnixInternalEventSource::from_file_descriptor(tty_fd()?)\n"
+                "    }\n}\n",
+        })
+
+    def test_crossterm_owns_a_nonblocking_reader_without_changing_stdio(self):
+        root = self.crossterm()
+        self.assert_idempotent("patch_vendored_crossterm")
+        source = (root / "src/event/source/unix/mio.rs").read_text()
+        self.assertIn('cfg(target_os = "solaris")', source)
+        self.assertIn("OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY", source)
+        self.assertIn("rustix::termios::ttyname", source)
+        self.assertIn("FileDesc::Owned(reader.into())", source)
+        self.assertIn("reader.into_raw_fd(), true", source)
+        self.assertNotIn("fcntl_setfl", source)
+        self.assertNotIn("dup(", source)
+        self.check_checksums(root)
+        calls = self.vendor / "cargo-clean.log"
+        self.assertEqual(calls.read_text(), "clean --offline -p crossterm --release\n")
+        path = root / "src/event/source/unix/mio.rs"
+        path.write_text("// refreshed input source\n" + path.read_text())
+        self.assertEqual(self.run_patch("patch_vendored_crossterm").returncode, 0)
+        self.assertEqual(calls.read_text().count("clean --offline -p crossterm --release"), 2)
+
+    def test_crossterm_unknown_layout_fails_before_writing(self):
+        root = self.crossterm(manifest="unknown manifest\n")
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.assertNotEqual(self.run_patch("patch_vendored_crossterm").returncode, 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
+
+    def test_crossterm_unknown_source_preserves_manifest_and_checksums(self):
+        root = self.crossterm()
+        (root / "src/event/source/unix/mio.rs").write_text("unknown reader layout\n")
+        before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        self.assertNotEqual(self.run_patch("patch_vendored_crossterm").returncode, 0)
+        self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_mio_checksums_support_both_selector_waker_layouts(self):
         for waker in ("event_ports.rs", "selector.rs"):

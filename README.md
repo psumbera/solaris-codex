@@ -237,6 +237,16 @@ The upstream reader preserves cursor-key modifiers, restoring Shift-Left and
 Alt-Up for editing queued inputs; the retired decoder discarded these modifiers.
 GNU screen can still discard OSC 8 web hyperlinks independently of mouse input.
 
+The vendored Crossterm Solaris event reader reopens the input terminal with an
+independent nonblocking descriptor. Event-port readiness can be stale after
+startup probes consume terminal replies; reading a blocking descriptor could
+otherwise freeze `codex resume` until another input event arrives. Reopening
+instead of duplicating stdin keeps stdout blocking and prevents probe cleanup
+from clearing the reader's nonblocking flag. Mio permits spurious readiness;
+this fixes the caller's blocking read, not Tokio or Mio. The wrapper refreshes
+vendor checksums and invalidates only cached Crossterm artifacts when this
+patch changes.
+
 Before vendoring, `patch_tui_solaris_terminal_input()` runs
 `restore-tui-input.py` to migrate the four files rewritten in older cached
 source trees, preserving unrelated patches and compiled dependencies. Fresh
@@ -258,6 +268,19 @@ events, Shift/Alt cursor modifiers (including Shift-Left and Alt-Up for editing
 queued messages), bracketed Unicode paste, resize, reader drop/restart, and idle CPU.
 Only private screen sessions and a private tmux socket are used.
 
+Check resume startup without sending any keyboard, focus, or mouse input:
+
+```sh
+python3 test-resume-startup.py screen \
+  --codex "$PWD/build/install/codex/bin/codex" \
+  --output "$PWD/build/resume-no-input"
+```
+
+The resume check uses an empty private profile with no credentials or model
+requests. It also supports `direct`, `tmux`, and `--scrollback`. Input is sent
+only after the picker is visible, to verify clean exit. CI installs GNU screen
+and runs direct-terminal input and resume checks plus the GNU screen resume test.
+
 After `cargo vendor`, `build-codex.sh` still applies the remaining Solaris
 vendored-crate rewrites in place:
 
@@ -266,6 +289,7 @@ vendored-crate rewrites in place:
 - `patch_vendored_tree_sitter_endian()`
 - `patch_vendored_fslock()`
 - `patch_vendored_onig_sys_alloca()`
+- `patch_vendored_crossterm()`
 - `patch_vendored_mio_event_ports()`
 
 Those helpers remain scripted because they also update vendored crate

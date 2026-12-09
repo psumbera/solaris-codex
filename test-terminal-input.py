@@ -49,7 +49,8 @@ if not args.binary:
            '-L', 'dependency=' + str(deps), '--extern', 'crossterm=' + str(library('crossterm')),
            '--extern', 'futures=' + str(library('futures')), '-o', binary]
     if sys.platform == 'sunos5':
-        cmd += ['-C', 'link-arg=-lstdc++', '-C', 'link-arg=-lssp']
+        cmd += ['--extern', 'libc=' + str(library('libc')),
+                '-C', 'link-arg=-lstdc++', '-C', 'link-arg=-lssp']
     subprocess.run(cmd, check=True, env=dict(os.environ, TMPDIR=str(root)))
 transport = tempfile.TemporaryDirectory(prefix='input-', dir=project / 'build')
 screen_dir = Path(transport.name) / 'screen'
@@ -172,6 +173,9 @@ try:
     print('PASS clean event-reader shutdown', flush=True)
 finally:
     (root / (mode + '.log')).write_bytes(transcript)
+    if mode == 'screen':
+        subprocess.run(['screen', '-S', 'input-probe', '-X', 'quit'],
+                       env=dict(os.environ, SCREENDIR=str(screen_dir)), capture_output=True)
     if mode == 'tmux':
         subprocess.run(['tmux', '-S', socket, 'kill-server'], capture_output=True)
     os.close(fd)

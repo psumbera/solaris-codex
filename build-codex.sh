@@ -405,6 +405,113 @@ checksum_json.write_text(json.dumps(data, separators=(",", ":")))
 PY2
 }
 
+patch_vendored_crossterm() {
+  local crate_root=${CODEX_VENDOR_DIR}/crossterm
+  local cache_stamp=${CODEX_SRC_DIR}/target/.solaris-crossterm-input.sha256
+  local content_hash cached_hash=
+  [[ -f "${crate_root}/.cargo-checksum.json" ]] || die "missing vendored crossterm"
+
+  python3 - "${crate_root}" <<'PY'
+from pathlib import Path
+import hashlib
+import json
+import sys
+
+root = Path(sys.argv[1])
+replacements = {
+    "Cargo.toml": (
+        '    "stdio",\n    "termios",\n',
+        '    "stdio",\n    "termios",\n    "fs",\n',
+    ),
+    "src/event/source/unix/mio.rs": (
+        "    pub fn new() -> io::Result<Self> {\n"
+        "        UnixInternalEventSource::from_file_descriptor(tty_fd()?)\n"
+        "    }\n",
+        "    pub fn new() -> io::Result<Self> {\n"
+        "        let input = tty_fd()?;\n"
+        '        #[cfg(target_os = "solaris")]\n'
+        "        let input = nonblocking_tty(input)?;\n"
+        "        UnixInternalEventSource::from_file_descriptor(input)\n"
+        "    }\n",
+    ),
+}
+helper = '''// Event ports may report readiness after terminal probes consumed the reply.
+// Never let that stale notification turn a zero-timeout poll into a blocking read.
+// A dup shares file status flags with stdin and possibly stdout: reopen the same
+// terminal instead, so probes cannot clear our O_NONBLOCK and writes stay blocking.
+#[cfg(target_os = "solaris")]
+fn nonblocking_tty(input: FileDesc<'static>) -> io::Result<FileDesc<'static>> {
+    use std::ffi::OsStr;
+    use std::fs::OpenOptions;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(feature = "libc")]
+    use std::os::fd::IntoRawFd;
+
+    // input remains alive while the borrowed descriptor is used.
+    let fd = unsafe { rustix::fd::BorrowedFd::borrow_raw(input.raw_fd()) };
+    let name = rustix::termios::ttyname(fd, Vec::new())?;
+    let flags = rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY;
+    let reader = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(OsStr::from_bytes(name.to_bytes()))?;
+    #[cfg(feature = "libc")]
+    return Ok(FileDesc::new(reader.into_raw_fd(), true));
+    #[cfg(not(feature = "libc"))]
+    Ok(FileDesc::Owned(reader.into()))
+}
+
+'''
+checksums = root / ".cargo-checksum.json"
+data = json.loads(checksums.read_text(encoding="utf-8"))
+prepared = []
+for name, (old, new) in replacements.items():
+    path = root / name
+    before = path.read_text(encoding="utf-8")
+    after = before
+    if new not in after:
+        if after.count(old) != 1:
+            raise SystemExit("unknown crossterm layout: " + name)
+        after = after.replace(old, new, 1)
+    if name.endswith("mio.rs") and helper not in after:
+        marker = "impl UnixInternalEventSource {\n"
+        if after.count(marker) != 1 or "fn nonblocking_tty(" in after:
+            raise SystemExit("unknown crossterm input helper layout")
+        after = after.replace(marker, helper + marker, 1)
+    prepared.append((path, before, after))
+    data["files"][name] = hashlib.sha256(after.encode()).hexdigest()
+for path, before, after in prepared:
+    if before != after:
+        path.write_text(after, encoding="utf-8")
+serialized = json.dumps(data, separators=(",", ":"))
+if checksums.read_text(encoding="utf-8") != serialized:
+    checksums.write_text(serialized, encoding="utf-8")
+PY
+
+  # Registry sources are immutable to Cargo: changed vendor files alone do not
+  # invalidate an already compiled crate. Clean this package once per content.
+  content_hash=$(python3 - "${crate_root}" <<'PY'
+from pathlib import Path
+import hashlib
+import sys
+
+root = Path(sys.argv[1])
+digest = hashlib.sha256()
+for name in ("Cargo.toml", "src/event/source/unix/mio.rs"):
+    digest.update(name.encode() + b"\0" + (root / name).read_bytes())
+print(digest.hexdigest())
+PY
+)
+  [[ ! -f "${cache_stamp}" ]] || cached_hash=$(<"${cache_stamp}")
+  if [[ "${cached_hash}" != "${content_hash}" ]]; then
+    log "Invalidating cached crossterm artifacts after terminal reader update"
+    (cd "${CODEX_SRC_DIR}" && "${CARGO}" clean --offline -p crossterm --release)
+    mkdir -p "$(dirname "${cache_stamp}")"
+    printf '%s\n' "${content_hash}" > "${cache_stamp}"
+  fi
+}
+
 patch_vendored_mio_event_ports() {
   local mio_root=${CODEX_VENDOR_DIR}/mio
   local checksum_json=${mio_root}/.cargo-checksum.json
@@ -622,6 +729,7 @@ patch_vendored_mxc
 patch_vendored_tree_sitter_endian
 patch_vendored_fslock
 patch_vendored_onig_sys_alloca
+patch_vendored_crossterm
 patch_vendored_mio_event_ports
 
 if [[ ${SOLARIS_CODEX_WITH_V8} == 1 ]]; then
