@@ -1,0 +1,142 @@
+Offer a full-URL copy popup for remote browser links and browser failures.
+
+An SSH client terminal is not a browser on the Solaris server. Avoid implicit
+server-side browser launches over SSH, unless BROWSER explicitly opts in.
+Keep the complete URL visible and copy through the existing clipboard worker,
+without claiming that a terminal clipboard request was confirmed. Retain the
+normal local-browser behavior and leave thread/file preview routing unchanged.
+
+--- a/codex-rs/tui/src/app/history_ui.rs
++++ b/codex-rs/tui/src/app/history_ui.rs
+@@ -8,6 +8,108 @@
+ 
+ const DESKTOP_THREAD_OPENED_MESSAGE: &str = "Opened this session in the Desktop app.";
+ 
++/// A wrapped, plain-text URL remains usable when OSC 8 or clipboard forwarding
++/// is unavailable (notably Apple Terminal through GNU screen).
++struct ExternalLinkHeader(Vec<Line<'static>>);
++
++impl Renderable for ExternalLinkHeader {
++    fn render(&self, area: Rect, buf: &mut ratatui::buffer::Buffer) {
++        Renderable::render(
++            &Paragraph::new(crate::wrapping::word_wrap_lines(
++                &self.0,
++                usize::from(area.width),
++            )),
++            area,
++            buf,
++        );
++    }
++
++    fn desired_height(&self, width: u16) -> u16 {
++        crate::wrapping::word_wrap_lines(&self.0, usize::from(width)).len() as u16
++    }
++}
++
++fn external_link_params(url: String, reason: &str) -> SelectionViewParams {
++    let text: Arc<str> = url.clone().into();
++    SelectionViewParams {
++        title: Some("Open link on your local computer".to_string()),
++        header: Box::new(ExternalLinkHeader(vec![
++            Line::from(reason.to_owned()),
++            Line::default(),
++            Line::from(url),
++            Line::default(),
++            Line::from("Copy the URL below, or select it with your terminal."),
++            Line::from("Clipboard delivery depends on terminal support."),
++        ])),
++        footer_hint: Some(standard_popup_hint_line()),
++        items: vec![
++            SelectionItem {
++                name: "Copy URL".to_string(),
++                actions: vec![Box::new(move |tx| {
++                    tx.send(AppEvent::CopySelection {
++                        feedback: None,
++                        text: text.clone(),
++                        label: "URL".to_string(),
++                        format: crate::clipboard_copy::CopyFormat::PlainText,
++                    });
++                })],
++                dismiss_on_select: true,
++                ..Default::default()
++            },
++            SelectionItem {
++                name: "Close".to_string(),
++                dismiss_on_select: true,
++                ..Default::default()
++            },
++        ],
++        ..SelectionViewParams::picker()
++    }
++}
++
++#[cfg(test)]
++mod external_link_tests {
++    use super::*;
++
++    #[test]
++    fn copying_keeps_the_complete_url_without_opening_a_browser() {
++        let url = "https://example.invalid/a%20file?one=1&two=2#section";
++        let params = external_link_params(url.to_string(), "SSH session");
++        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
++        let sender = AppEventSender::new(sender);
++        assert_eq!(params.items[0].name, "Copy URL");
++        for action in &params.items[0].actions {
++            action(&sender);
++        }
++        match receiver.try_recv().expect("copy action") {
++            AppEvent::CopySelection {
++                text,
++                label,
++                format,
++                feedback,
++            } => {
++                assert_eq!(&*text, url);
++                assert_eq!(label, "URL");
++                assert_eq!(format, crate::clipboard_copy::CopyFormat::PlainText);
++                assert!(feedback.is_none());
++            }
++            event => panic!("expected copy, got {event:?}"),
++        }
++        assert!(receiver.try_recv().is_err());
++    }
++
++    #[test]
++    fn narrow_header_wraps_instead_of_truncating_the_url() {
++        let url = format!("https://example.invalid/{}?one=1&two=2", "path/".repeat(15));
++        let params = external_link_params(url.clone(), "No local browser");
++        let area = Rect::new(0, 0, 30, params.header.desired_height(30));
++        let mut buffer = ratatui::buffer::Buffer::empty(area);
++        params.header.render(area, &mut buffer);
++        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
++        let compact: String = rendered.chars().filter(|c| !c.is_whitespace()).collect();
++        assert!(compact.contains(&url), "{rendered}");
++    }
++}
++
+ impl App {
+     pub(super) fn link_viewed_image(&self, cell: &mut dyn HistoryCell) {
+         if let Some(image) = cell
+@@ -123,9 +225,19 @@
+                 .send(AppEvent::OpenThreadLink { thread_id });
+             return;
+         }
+-        if let Err(err) = webbrowser::open(&url) {
+-            self.chat_widget
+-                .add_error_message(format!("Failed to open browser for {url}: {err}"));
++        let explicit_browser = std::env::var_os("BROWSER").is_some_and(|value| !value.is_empty());
++        let web_url =
++            url::Url::parse(&url).is_ok_and(|url| matches!(url.scheme(), "http" | "https"));
++        if web_url && crate::terminal_capabilities::is_ssh_session() && !explicit_browser {
++            self.chat_widget.show_selection_view(external_link_params(
++                url,
++                "Codex is running over SSH; your browser is on your local computer.",
++            ));
++        } else if let Err(err) = webbrowser::open(&url) {
++            self.chat_widget.show_selection_view(external_link_params(
++                url,
++                &format!("Could not open a browser on this host: {err}"),
++            ));
+         }
+     }
+ 

@@ -1,0 +1,109 @@
+Restore Solaris interactive terminal modes before SIGTERM, SIGHUP or SIGINT.
+
+Ordinary quit and job-control paths already release mouse capture. Default
+signal termination bypasses Rust destructors and leaves the terminal reporting
+mouse motion into the parent shell. Observe signals in task context, drop the
+TUI future so its restore guards run, then re-raise the original signal.
+No terminal I/O or locks run in a signal handler. SIGKILL is not catchable.
+
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -249,6 +249,8 @@
+ mod terminal_hyperlinks;
+ mod terminal_palette;
+ use terminal_capabilities::terminal_probe;
++#[cfg(target_os = "solaris")]
++mod terminal_signals;
+ mod terminal_size_telemetry;
+ mod terminal_title;
+ mod terminal_visualization_instructions;
+@@ -1194,14 +1196,17 @@
+     startup_recovery::scope(async move {
+         // Startup retains a large future for the whole session. Keep it off callers' stacks,
+         // which also need room to construct a replacement chat widget on `/new`.
+-        match boxed_future!(startup_orchestration::run_main_inner(
++        let run = boxed_future!(startup_orchestration::run_main_inner(
+             cli,
+             arg0_paths,
+             loader_overrides,
+             explicit_remote_endpoint,
+-        ))
+-        .await
+-        {
++        ));
++        #[cfg(target_os = "solaris")]
++        let result = terminal_signals::run(run).await?;
++        #[cfg(not(target_os = "solaris"))]
++        let result = run.await;
++        match result {
+             Err(err) if startup_draft::StartupCancelled::matches(&err) => {
+                 Ok(AppExitInfo::default())
+             }
+--- /dev/null
++++ b/codex-rs/tui/src/terminal_signals.rs
+@@ -0,0 +1,65 @@
++//! Restore the Solaris interactive terminal before catchable process termination.
++//!
++//! Signal delivery only wakes Tokio. Cleanup runs in ordinary Rust code, never
++//! in a signal handler. Dropping the TUI future runs its restore guards before
++//! re-raising the original signal, preserving the shell's termination status.
++
++use std::future::Future;
++use std::io;
++
++use tokio::signal::unix::SignalKind;
++use tokio::signal::unix::signal;
++
++struct SignalWatch(tokio::task::JoinHandle<i32>);
++
++impl Drop for SignalWatch {
++    fn drop(&mut self) {
++        self.0.abort();
++    }
++}
++
++pub(super) async fn run<F: Future>(future: F) -> io::Result<F::Output> {
++    let mut terminate = signal(SignalKind::terminate())?;
++    let mut hangup = signal(SignalKind::hangup())?;
++    let mut interrupt = signal(SignalKind::interrupt())?;
++    // Job-control recovery can synchronously wait for foreground ownership.
++    // Observe termination on a worker too, so a background job can still exit.
++    let mut watch = SignalWatch(tokio::spawn(async move {
++        let received = tokio::select! {
++            _ = terminate.recv() => libc::SIGTERM,
++            _ = hangup.recv() => libc::SIGHUP,
++            _ = interrupt.recv() => libc::SIGINT,
++        };
++        // SAFETY: these queries do not change terminal or process-group state.
++        let foreground = unsafe { libc::tcgetpgrp(libc::STDIN_FILENO) };
++        if foreground != -1 && foreground != unsafe { libc::getpgrp() } {
++            // The TUI released the terminal before suspension. Never write
++            // cleanup sequences into another foreground job's terminal.
++            reraise(received);
++        }
++        received
++    }));
++    let received = {
++        // Keep ownership inside this scope: the future and its terminal guards
++        // must be dropped before the process terminates below.
++        tokio::pin!(future);
++        tokio::select! {
++            result = &mut future => return Ok(result),
++            received = &mut watch.0 => received.map_err(io::Error::other)?,
++        }
++    };
++    // Cover a signal during startup before the restore guard was constructed.
++    super::restore_terminal_before_fatal_exit();
++    reraise(received);
++}
++
++fn reraise(received: i32) -> ! {
++    // SAFETY: this is normal task context, not a signal handler. Restore the
++    // default disposition and re-deliver only the signal received above.
++    unsafe {
++        libc::signal(received, libc::SIG_DFL);
++        libc::raise(received);
++    }
++    // A caller may have blocked the signal. Do not resume a partially dropped UI.
++    std::process::exit(128 + received);
++}

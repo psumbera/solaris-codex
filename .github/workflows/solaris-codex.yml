@@ -73,7 +73,8 @@ jobs:
             build/install/codex/bin/codex-code-mode-host --help
 
             python3 -m unittest test_codex_status.py test_patch_series.py \
-              test_vendor_patches.py test_v8_headers.py test_tui_input.py
+              test_vendor_patches.py test_v8_headers.py test_tui_input.py \
+              test_tui_lifecycle.py
             . ./versions.sh
             CODEX_SOURCE="$WORK/build/src/codex-rust-v$SOLARIS_CODEX_VERSION"
             python3 test-terminal-input.py direct --output "$WORK/build/ci-terminal-input"
@@ -83,6 +84,18 @@ jobs:
             python3 test-resume-startup.py screen \
               --codex "$WORK/build/install/codex/bin/codex" \
               --output "$WORK/build/ci-resume-screen"
+            python3 test-terminal-signals.py --output "$WORK/build/ci-signal-guards"
+            for mode in direct screen; do
+              for action in quit interrupt signal-interrupt terminate hangup \
+                suspend background-terminate; do
+                python3 test-terminal-lifecycle.py "$mode" "$action" \
+                  --codex "$WORK/build/install/codex/bin/codex" \
+                  --output "$WORK/build/ci-modes-$mode-$action"
+              done
+            done
+            python3 test-terminal-lifecycle.py screen detach \
+              --codex "$WORK/build/install/codex/bin/codex" \
+              --output "$WORK/build/ci-screen-detach"
             python3 smoke-tools.py \
               --codex "$WORK/build/install/codex/bin/codex" \
               --catalog "$CODEX_SOURCE/codex-rs/models-manager/models.json" \

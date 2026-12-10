@@ -237,6 +237,26 @@ The upstream reader preserves cursor-key modifiers, restoring Shift-Left and
 Alt-Up for editing queued inputs; the retired decoder discarded these modifiers.
 GNU screen can still discard OSC 8 web hyperlinks independently of mouse input.
 
+Over SSH, clicking a web link shows its full URL with a **Copy URL** action
+instead of trying to launch a browser on the server. An explicit `BROWSER`
+setting retains server-side browser launching. Failed browser launches also
+show this fallback. Copying uses the existing clipboard worker and does not
+claim successful delivery when the terminal cannot confirm it. File previews
+and thread links retain their existing routing.
+
+In Apple's Terminal, toggle **View > Allow Mouse Reporting** with Command-R
+when you want native text selection and Command-C copying; enable it again
+for Codex mouse controls. Command-double-click opens a visible full URL on
+the Mac. A label with a hidden destination may not survive GNU screen, which
+is why the fallback displays the URL itself. See Apple's
+[mouse reporting](https://support.apple.com/guide/terminal/trmlc69728a5/mac)
+and [keyboard shortcuts](https://support.apple.com/guide/terminal/trmlshtcts/mac).
+
+On Solaris, catchable SIGTERM, SIGHUP, and SIGINT termination runs terminal
+cleanup before re-raising the original signal. Background jobs that already
+released the terminal terminate without writing into the foreground shell.
+SIGKILL and a severed terminal connection cannot guarantee terminal cleanup.
+
 The vendored Crossterm Solaris event reader reopens the input terminal with an
 independent nonblocking descriptor. Event-port readiness can be stale after
 startup probes consume terminal replies; reading a blocking descriptor could
@@ -246,6 +266,27 @@ from clearing the reader's nonblocking flag. Mio permits spurious readiness;
 this fixes the caller's blocking read, not Tokio or Mio. The wrapper refreshes
 vendor checksums and invalidates only cached Crossterm artifacts when this
 patch changes.
+
+Check signal guard ordering and full terminal lifecycle behavior without
+credentials or model requests:
+
+```sh
+python3 test-terminal-signals.py --output "$PWD/build/signal-guards"
+python3 test-terminal-lifecycle.py direct terminate \
+  --codex "$PWD/build/install/codex/bin/codex" \
+  --output "$PWD/build/terminal-terminate"
+python3 test-terminal-lifecycle.py screen detach \
+  --codex "$PWD/build/install/codex/bin/codex" \
+  --output "$PWD/build/terminal-detach"
+```
+
+Use a new output directory each time. Lifecycle checks also support `quit`,
+`interrupt` (typed Ctrl-C), `signal-interrupt` (SIGINT), `hangup`, `suspend`,
+and `background-terminate`. They verify that mouse reporting was enabled
+while running and disabled when returning to the shell, including suspend
+and GNU screen detach/reattach. CI runs direct and GNU screen lifecycle cases.
+The optional `tmux` mode checks pane flags, since tmux may correctly retain
+outer-terminal mouse capture for its own controls after Codex exits.
 
 Before vendoring, `patch_tui_solaris_terminal_input()` runs
 `restore-tui-input.py` to migrate the four files rewritten in older cached
