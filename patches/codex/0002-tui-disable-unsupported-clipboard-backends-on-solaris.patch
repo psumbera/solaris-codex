@@ -61,30 +61,32 @@ diff --git a/codex-rs/tui/src/clipboard_copy.rs b/codex-rs/tui/src/clipboard_cop
 diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_paste.rs
 --- a/codex-rs/tui/src/clipboard_paste.rs
 +++ b/codex-rs/tui/src/clipboard_paste.rs
-@@ -117,7 +117,7 @@
+@@ -177,7 +177,7 @@
  }
  
- /// Read the first clipboard image and encode it as a PNG attachment.
+ /// Recognize the first image before checking model support so text pastes still fall back.
 -#[cfg(not(target_os = "android"))]
 +#[cfg(not(any(target_os = "android", target_os = "solaris")))]
- pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
-     let _span = tracing::debug_span!("paste_image_as_png").entered();
-     tracing::debug!("attempting clipboard image read");
-@@ -139,7 +139,7 @@
-     Ok((png.into_inner(), info))
+ pub(crate) fn read_clipboard_images(
+     keep_reading: impl Fn() -> bool + Copy,
+ ) -> Result<impl Iterator<Item = image::DynamicImage>, PasteImageError> {
+@@ -243,7 +243,7 @@
+     Ok(std::iter::once(first).chain(images))
  }
  
 -#[cfg(not(target_os = "android"))]
 +#[cfg(not(any(target_os = "android", target_os = "solaris")))]
- fn read_clipboard_image(
+ fn read_clipboard_bitmap(
      clipboard: &mut arboard::Clipboard,
  ) -> Result<image::DynamicImage, PasteImageError> {
-@@ -202,6 +202,13 @@
+@@ -288,6 +288,15 @@
      ))
  }
  
 +#[cfg(target_os = "solaris")]
-+pub fn paste_image_as_png() -> Result<(Vec<u8>, PastedImageInfo), PasteImageError> {
++pub(crate) fn read_clipboard_images(
++    _keep_reading: impl Fn() -> bool,
++) -> Result<std::iter::Empty<image::DynamicImage>, PasteImageError> {
 +    Err(PasteImageError::ClipboardUnavailable(
 +        "clipboard image paste is unsupported on Solaris".into(),
 +    ))
@@ -92,7 +94,7 @@ diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_pa
 +
  /// WSL can read the Windows clipboard even when arboard cannot.
  #[cfg(target_os = "linux")]
- pub(crate) fn try_wsl_clipboard_fallback(
+ fn try_wsl_clipboard_fallback(
 diff --git a/codex-rs/tui/src/clipboard_paste/text.rs b/codex-rs/tui/src/clipboard_paste/text.rs
 --- a/codex-rs/tui/src/clipboard_paste/text.rs
 +++ b/codex-rs/tui/src/clipboard_paste/text.rs

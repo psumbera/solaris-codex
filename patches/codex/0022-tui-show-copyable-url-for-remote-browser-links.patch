@@ -8,7 +8,7 @@ normal local-browser behavior and leave thread/file preview routing unchanged.
 
 --- a/codex-rs/tui/src/app/history_ui.rs
 +++ b/codex-rs/tui/src/app/history_ui.rs
-@@ -8,6 +8,108 @@
+@@ -10,6 +10,108 @@
  
  const DESKTOP_THREAD_OPENED_MESSAGE: &str = "Opened this session in the Desktop app.";
  
@@ -115,7 +115,7 @@ normal local-browser behavior and leave thread/file preview routing unchanged.
 +}
 +
  impl App {
-     pub(super) fn link_viewed_image(&self, cell: &mut dyn HistoryCell) {
+     pub(super) fn link_viewed_image(&self, cell: &mut dyn HistoryCell, target: &AppServerTarget) {
          if let Some(image) = cell
 @@ -123,9 +225,19 @@
                  .send(AppEvent::OpenThreadLink { thread_id });

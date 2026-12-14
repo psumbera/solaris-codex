@@ -23,9 +23,9 @@ Related upstream report: https://github.com/openai/codex/issues/59782
 diff --git a/codex-rs/app-server/tests/suite/v2/web_search.rs b/codex-rs/app-server/tests/suite/v2/web_search.rs
 --- a/codex-rs/app-server/tests/suite/v2/web_search.rs
 +++ b/codex-rs/app-server/tests/suite/v2/web_search.rs
-@@ -425,11 +425,12 @@
-         web_run.pointer("/parameters/properties/time/description"),
-         Some(&json!("Get time for the given UTC offsets."))
+@@ -537,11 +537,12 @@
+         web_run.pointer("/parameters/properties/click/description"),
+         Some(&json!("Open links from previously opened pages."))
      );
 -    assert_eq!(
 +    // The reserved model-visible schema stays compatible even when the
