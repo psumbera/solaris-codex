@@ -237,6 +237,35 @@ The upstream reader preserves cursor-key modifiers, restoring Shift-Left and
 Alt-Up for editing queued inputs; the retired decoder discarded these modifiers.
 GNU screen can still discard OSC 8 web hyperlinks independently of mouse input.
 
+Some Solaris GNU screen and tmux builds lose spaces or displace bullets around
+Unicode punctuation. The multiplexer treats those characters as double-width
+via Solaris `wcwidth()`, while Codex and the outer terminal treat them as
+single-width. In screen 5.0.2 this happens even with `cjkwidth off`. The same
+Codex binary renders correctly in a direct terminal or in a multiplexer built
+with utf8proc for character widths.
+
+- GNU screen 5.0.2: apply
+  [the optional screen patch](patches/screen/0001-use-utf8proc-for-unicode-width.patch),
+  regenerate `config.h.in` and `configure` with `autoheader` and `autoconf`,
+  then configure with `--enable-utf8proc`. Use `cjkwidth off` for terminals that
+  display ambiguous characters as narrow. With a pristine 5.0.2 tarball on
+  Solaris, the build also needs `-D__EXTENSIONS__ -D_sun -D_sun_` in `CPPFLAGS`
+  for existing Solaris header/PAM checks; keep equivalent packaging fixes.
+- tmux 3.6b: use its existing `--enable-utf8proc` configure option. Make
+  `libutf8proc` discoverable via `PKG_CONFIG_PATH`, or supply
+  `LIBUTF8PROC_CFLAGS` and `LIBUTF8PROC_LIBS`.
+
+Both were tested with utf8proc 2.12.0. Keep the usual Solaris package flags and
+link against the native 64-bit library. Start a **new multiplexer session/server**
+with the rebuilt binary; reattaching leaves the old server in use. Codex does
+not rebuild or install the multiplexers. To test a candidate without touching
+existing sessions:
+
+```sh
+python3.13 test-multiplexer-width.py screen --binary /path/to/screen
+python3.13 test-multiplexer-width.py tmux --binary /path/to/tmux
+```
+
 Over SSH, clicking a web link shows its full URL with a **Copy URL** action
 instead of trying to launch a browser on the server. An explicit `BROWSER`
 setting retains server-side browser launching. Failed browser launches also

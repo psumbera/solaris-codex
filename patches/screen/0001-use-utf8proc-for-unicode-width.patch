@@ -1,0 +1,59 @@
+Subject: [PATCH] screen: allow utf8proc to determine UTF-8 character widths
+
+Solaris wcwidth() can return two for single-column punctuation even in
+en_US.UTF-8. Screen then overwrites or misplaces TUI cells because the
+application and outer terminal use a different width. cjkwidth off cannot
+override wcwidth() in the existing code.
+
+Allow packaging with --enable-utf8proc, as tmux does. Use its Unicode table
+for base width, retain Screen's explicit cjkwidth overrides and combining
+sequence handling, and leave the default build unchanged.
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -95,6 +95,17 @@
+ dnl Check user changeable stuff
+ dnl
+
++AC_ARG_ENABLE([utf8proc], AS_HELP_STRING([--enable-utf8proc],
++              [use utf8proc for UTF-8 character widths]),
++              [], [enable_utf8proc=no])
++AS_IF([test "x$enable_utf8proc" = xyes], [
++	AC_CHECK_HEADER([utf8proc.h], [],
++		[AC_MSG_ERROR([utf8proc.h is required by --enable-utf8proc])])
++	AC_SEARCH_LIBS([utf8proc_charwidth], [utf8proc], [],
++		[AC_MSG_ERROR([libutf8proc is required by --enable-utf8proc])])
++	AC_DEFINE([HAVE_UTF8PROC], [1], [Use utf8proc for UTF-8 character widths])
++])
++
+ AC_ARG_ENABLE(pam, AS_HELP_STRING([--enable-pam],
+ 	      [enable PAM support (default: enabled)]),
+ 	      [enable_pam=$enableval],
+--- a/encoding.c
++++ b/encoding.c
+@@ -25,6 +25,9 @@
+ #include <sys/types.h>
+ #include <stdint.h>
+ #include <wchar.h>
++#ifdef HAVE_UTF8PROC
++#include <utf8proc.h>
++#endif
+
+ #include "screen.h"
+ #include "fileio.h"
+@@ -929,8 +932,13 @@
+
+ 	if (c >= 0xdf00 && c <= 0xdfff)
+ 		return 1;			/* dw combining sequence */
+-	return (wcwidth(c) == 2 ||
+-		(cjkwidth && bisearch(c, ambiguous, ARRAY_SIZE(ambiguous) - 1)));
++#ifdef HAVE_UTF8PROC
++	int width = utf8proc_charwidth(c);
++#else
++	int width = wcwidth(c);
++#endif
++	return width == 2 ||
++		(cjkwidth && bisearch(c, ambiguous, ARRAY_SIZE(ambiguous) - 1));
+ }
+
+ bool utf8_iscomb(uint32_t c)
