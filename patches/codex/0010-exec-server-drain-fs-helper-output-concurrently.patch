@@ -12,14 +12,6 @@ larger than a typical pipe buffer.
 diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/fs_sandbox.rs
 --- a/codex-rs/exec-server/src/fs_sandbox.rs
 +++ b/codex-rs/exec-server/src/fs_sandbox.rs
-@@ -20,7 +20,6 @@
- use codex_utils_pty::SpawnFallback;
- #[cfg(any(windows, test))]
- use tokio::io::AsyncBufReadExt;
--#[cfg(any(windows, test))]
- use tokio::io::AsyncReadExt;
- use tokio::io::AsyncWriteExt;
- 
 @@ -343,9 +342,35 @@
  
  #[cfg(not(windows))]
@@ -69,7 +61,7 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
      internal_error(err.to_string())
  }
  
-@@ -859,6 +888,60 @@
+@@ -859,6 +888,61 @@
          }
      }
  
@@ -99,6 +91,7 @@ diff --git a/codex-rs/exec-server/src/fs_sandbox.rs b/codex-rs/exec-server/src/f
 +                response_json,
 +            ],
 +            native_program: None,
++            attached_fds: Vec::new(),
 +            cwd: cwd.clone(),
 +            sandbox_policy_cwd: cwd,
 +            env: HashMap::new(),

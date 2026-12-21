@@ -155,12 +155,12 @@ diff --git a/codex-rs/core/src/tools/spec_plan.rs b/codex-rs/core/src/tools/spec
 +++ b/codex-rs/core/src/tools/spec_plan.rs
 @@ -667,6 +667,7 @@
      code_mode_tool_names: &BTreeMap<String, ToolName>,
-     spec: ToolSpec,
+     mut spec: ToolSpec,
  ) -> ToolSpec {
-+    let spec = model_visible_web_run_spec(spec);
++    spec = model_visible_web_run_spec(spec);
      let tool_mode = effective_tool_mode(turn_context, model_info);
      if matches!(tool_mode, ToolMode::CodeMode | ToolMode::CodeModeOnly)
-         && exposure.is_available_in_code_mode()
+         && tool.exposure.is_available_in_code_mode()
 @@ -685,6 +686,26 @@
      } else {
          spec

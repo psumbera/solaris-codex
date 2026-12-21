@@ -12,26 +12,30 @@ What it does:
 diff --git a/codex-rs/arg0/src/lib.rs b/codex-rs/arg0/src/lib.rs
 --- a/codex-rs/arg0/src/lib.rs
 +++ b/codex-rs/arg0/src/lib.rs
-@@ -506,6 +506,19 @@
-             Ok(()) => {}
-             // Expected TOCTOU race: directory can disappear after read_dir/lock checks.
-             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-+            // The retired directory is no longer published. NFS can still
-+            // report a transient non-empty/busy result after best-effort cleanup.
-+            Err(err)
-+                if cfg!(target_os = "solaris")
-+                    && matches!(
-+                        err.kind(),
-+                        std::io::ErrorKind::AlreadyExists
-+                            | std::io::ErrorKind::DirectoryNotEmpty
-+                            | std::io::ErrorKind::ResourceBusy
-+                    ) =>
-+            {
-+                continue;
-+            }
-             Err(err) => return Err(err),
-         }
-     }
+@@ -541,7 +541,22 @@
+                 let retired_dir = TempDir::new_in(temp_root)?;
+                 std::fs::rename(&path, retired_dir.path())?;
+                 drop(lock_file);
+-                retired_dir.close()
++                match retired_dir.close() {
++                    // The retired directory is no longer published. Solaris NFS
++                    // may report a transient non-empty/busy result on cleanup.
++                    Err(err)
++                        if cfg!(target_os = "solaris")
++                            && matches!(
++                                err.kind(),
++                                std::io::ErrorKind::AlreadyExists
++                                    | std::io::ErrorKind::DirectoryNotEmpty
++                                    | std::io::ErrorKind::ResourceBusy
++                            ) =>
++                    {
++                        Ok(())
++                    }
++                    result => result,
++                }
+             }
+             #[cfg(not(unix))]
+             {
 @@ -819,6 +832,10 @@
      }
  

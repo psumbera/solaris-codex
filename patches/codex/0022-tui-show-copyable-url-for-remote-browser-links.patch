@@ -115,8 +115,8 @@ normal local-browser behavior and leave thread/file preview routing unchanged.
 +}
 +
  impl App {
-     pub(super) fn link_viewed_image(&self, cell: &mut dyn HistoryCell, target: &AppServerTarget) {
-         if let Some(image) = cell
+     pub(super) fn link_viewed_image(
+         &self,
 @@ -123,9 +225,19 @@
                  .send(AppEvent::OpenThreadLink { thread_id });
              return;

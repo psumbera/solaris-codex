@@ -17,28 +17,27 @@ No terminal I/O or locks run in a signal handler. SIGKILL is not catchable.
  mod terminal_size_telemetry;
  mod terminal_title;
  mod terminal_visualization_instructions;
-@@ -1194,14 +1196,17 @@
-     startup_recovery::scope(async move {
+@@ -1228,14 +1230,17 @@
+         };
          // Startup retains a large future for the whole session. Keep it off callers' stacks,
          // which also need room to construct a replacement chat widget on `/new`.
--        match boxed_future!(startup_orchestration::run_main_inner(
+-        let result = boxed_future!(startup_orchestration::run_main_inner(
 +        let run = boxed_future!(startup_orchestration::run_main_inner(
              cli,
              arg0_paths,
              loader_overrides,
              explicit_remote_endpoint,
+             motion_ready,
 -        ))
--        .await
--        {
+-        .await;
 +        ));
 +        #[cfg(target_os = "solaris")]
 +        let result = terminal_signals::run(run).await?;
 +        #[cfg(not(target_os = "solaris"))]
 +        let result = run.await;
-+        match result {
-             Err(err) if startup_draft::StartupCancelled::matches(&err) => {
-                 Ok(AppExitInfo::default())
-             }
+         // An early return must cancel and drain the lookup without waiting for the portal.
+         #[cfg(target_os = "linux")]
+         motion.shutdown().await;
 --- /dev/null
 +++ b/codex-rs/tui/src/terminal_signals.rs
 @@ -0,0 +1,65 @@

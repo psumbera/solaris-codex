@@ -92,9 +92,9 @@ diff --git a/codex-rs/tui/src/clipboard_paste.rs b/codex-rs/tui/src/clipboard_pa
 +    ))
 +}
 +
- /// WSL can read the Windows clipboard even when arboard cannot.
- #[cfg(target_os = "linux")]
- fn try_wsl_clipboard_fallback(
+ // WinForms can read bitmaps in both Windows PowerShell 5.1 and PowerShell 7.
+ // Return bytes so no Windows temp files are needed, even for a rejected paste.
+ #[cfg(any(target_os = "linux", all(test, windows)))]
 diff --git a/codex-rs/tui/src/clipboard_paste/text.rs b/codex-rs/tui/src/clipboard_paste/text.rs
 --- a/codex-rs/tui/src/clipboard_paste/text.rs
 +++ b/codex-rs/tui/src/clipboard_paste/text.rs

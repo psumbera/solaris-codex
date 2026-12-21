@@ -46,7 +46,7 @@ diff --git a/codex-rs/state/src/sqlite.rs b/codex-rs/state/src/sqlite.rs
 +        .enable_delete_mode_on_nfs(false)
      }
  
-     pub fn home(&self) -> &Path {
+     /// Exercise NFS journal and metadata policies against a temporary local database.
 diff --git a/codex-rs/state/src/sqlite_tests.rs b/codex-rs/state/src/sqlite_tests.rs
 --- a/codex-rs/state/src/sqlite_tests.rs
 +++ b/codex-rs/state/src/sqlite_tests.rs
